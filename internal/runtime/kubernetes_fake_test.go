@@ -2,6 +2,11 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	restfake "k8s.io/client-go/rest/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -507,5 +513,92 @@ func TestDeleteAllKubernetesCopyPodsSweepsKeptAndExpired(t *testing.T) {
 	}
 	if _, err := clientset.CoreV1().Pods("ns").Get(t.Context(), "unrelated", metav1.GetOptions{}); err != nil {
 		t.Fatalf("unrelated pod must survive the sweep: %v", err)
+	}
+}
+
+func TestCopyPodFailureDuringWatchDisconnectCleansUpDespiteKeep(t *testing.T) {
+	// The first watch closes without an event. The debug container fails
+	// before the next watch, so only a new snapshot can explain the failure.
+	const pods = "/api/v1/namespaces/ns/pods"
+	const copyPath = pods + "/debux-copy-test"
+	const pending = `{"metadata":{"namespace":"ns","name":"debux-copy-test","uid":"original","resourceVersion":"10"}}`
+	const failed = `{"metadata":{"namespace":"ns","name":"debux-copy-test","uid":"original","resourceVersion":"11"},
+		"status":{"containerStatuses":[{"name":"debux","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}`
+	disconnected := false
+	deletes := 0
+	client := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == pods:
+			body = pending
+		case req.Method == http.MethodGet && req.URL.Path == copyPath:
+			body = pending
+			if disconnected {
+				body = failed
+			}
+		case req.Method == http.MethodGet && req.URL.Path == pods && req.URL.Query().Get("watch") == "true":
+			disconnected = true // Empty response closes the stream immediately.
+		case req.Method == http.MethodDelete && req.URL.Path == copyPath:
+			deletes++
+			var opts metav1.DeleteOptions
+			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
+				t.Fatal(err)
+			}
+			if p := opts.Preconditions; p == nil || p.UID == nil || *p.UID != "original" {
+				t.Error("cleanup could delete a replacement pod")
+			}
+			body = `{"status":"Success"}`
+		default:
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	config := &rest.Config{
+		Host:          "https://cluster.invalid",
+		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+	}
+	cs, err := kubernetes.NewForConfigAndClient(config, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := DebugOpts{Image: "dbg:1", Profile: ProfileGeneral, Keep: true}
+	err = kubernetesExecWithPodCopy(t.Context(), config, cs, "ns", testPod("api"), "app", opts, "ctx")
+	if err == nil || !strings.Contains(err.Error(), "ImagePullBackOff") || deletes != 1 {
+		t.Fatalf("want image pull error and one cleanup despite --keep, got err=%v deletes=%d", err, deletes)
+	}
+}
+
+func TestDeleteAllKubernetesCopyPodsReportsPartialFailure(t *testing.T) {
+	replaced := copyPod("debux-copy-a", corev1.PodRunning)
+	replaced.UID = "original"
+	expired := copyPod("debux-copy-b", corev1.PodFailed)
+	expired.UID = "expired"
+	cs := fake.NewClientset(replaced, expired)
+	conflict := k8serrors.NewConflict(schema.GroupResource{Resource: "pods"}, replaced.Name, errors.New("UID changed"))
+	cs.PrependReactor("delete", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		action := a.(k8stesting.DeleteAction)
+		want := expired.UID
+		if action.GetName() == replaced.Name {
+			want = replaced.UID
+		}
+		if p := action.GetDeleteOptions().Preconditions; p == nil || p.UID == nil || *p.UID != want {
+			t.Errorf("delete %s must require the listed UID %q", action.GetName(), want)
+		}
+		if action.GetName() == replaced.Name {
+			return true, nil, conflict
+		}
+		return false, nil, nil
+	})
+
+	deleted, err := deleteAllKubernetesCopyPods(t.Context(), cs, "ns")
+	if deleted != 1 || !errors.Is(err, conflict) || !strings.Contains(err.Error(), replaced.Name) {
+		t.Fatalf("want one deletion and the conflict for %s, got %d deleted, err=%v", replaced.Name, deleted, err)
+	}
+	if _, err := cs.CoreV1().Pods("ns").Get(t.Context(), expired.Name, metav1.GetOptions{}); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expired copy should still be removed after a conflict, got %v", err)
 	}
 }
