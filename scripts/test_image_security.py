@@ -17,10 +17,10 @@ import unittest
 from image_security import validate_report, validate_sbom, validation_receipt
 
 
-def sample_sbom():
+def sample_sbom(runtime="openssl", headers="openssl-dev"):
     return {"distro": {"id": "wolfi"}, "artifacts": [
         {"name": name, "type": "apk", "version": "1-r1", "locations": [{"path": "/lib/apk/db/installed"}]}
-        for name in ("bash", "zsh", "curl", "openssl", "jq", "gcc", "make", "pkgconf", "openssl-dev", "zlib-dev", "ggshield")
+        for name in ("bash", "zsh", "curl", runtime, "jq", "gcc", "make", "pkgconf", headers, "zlib-dev", "ggshield")
     ]}
 
 
@@ -39,6 +39,20 @@ class ImageSecurityTest(unittest.TestCase):
 
     def test_complete_inventory(self):
         validate_sbom(self.sbom)
+
+    def test_versioned_openssl_inventory(self):
+        validate_sbom(sample_sbom("openssl-4.0", "openssl-4.0-dev"))
+
+    def test_openssl_requires_matching_runtime_and_headers(self):
+        for runtime, headers in (
+            ("openssl-4.0", "openssl-4.1-dev"),
+            ("openssl", "openssl-4.0-dev"),
+            ("openssl-4.0", "openssl-4.0-libssl"),
+            ("openssl-4.0-libcrypto", "openssl-4.0-dev"),
+            ("openssl-provider", "openssl-provider-dev"),
+        ):
+            with self.subTest(runtime=runtime, headers=headers), self.assertRaises(ValueError):
+                validate_sbom(sample_sbom(runtime, headers))
 
     def test_wrong_distro(self):
         self.sbom["distro"]["id"] = "debian"

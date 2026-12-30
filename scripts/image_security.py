@@ -16,8 +16,15 @@ def validate_sbom(sbom):
         raise ValueError("expected a Wolfi toolbox inventory")
     artifacts = sbom.get("artifacts", [])
     installed = {p.get("name") for p in artifacts if p.get("type") == "apk"}
-    required = {"bash", "zsh", "curl", "openssl", "jq", "gcc", "make", "pkgconf", "openssl-dev", "zlib-dev", "ggshield"}
-    if not required.issubset(installed):
+    required = {"bash", "zsh", "curl", "jq", "gcc", "make", "pkgconf", "zlib-dev", "ggshield"}
+    # Wolfi resolves the generic APK requests to a versioned pair such as
+    # openssl-4.0 and openssl-4.0-dev. Syft records the concrete names.
+    has_openssl = any(
+        isinstance(name, str) and re.fullmatch(r"openssl(?:-[0-9]+\.[0-9]+)?", name)
+        and f"{name}-dev" in installed
+        for name in installed
+    )
+    if not required.issubset(installed) or not has_openssl:
         raise ValueError("incomplete APK inventory; refusing a partial toolbox scan")
     if not all(p.get("version") and p.get("locations") for p in artifacts if p.get("type") == "apk"):
         raise ValueError("APK inventory lacks versions or locations")
