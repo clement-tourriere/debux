@@ -21,6 +21,9 @@ on:
         description: "Immutable successful native validation artifact ID"
         value: ${{ jobs.collect.outputs.reports-id }}
   pull_request:
+    # Docker calls this workflow for the same paths on PRs into main.
+    # Keep direct validation for PRs targeting other branches.
+    branches-ignore: [main]
     paths:
       - "internal/entrypoint/**"
       - ".dockerignore"
@@ -55,10 +58,9 @@ jobs:
           tags: debux:validated
           provenance: true
           sbom: true
-          # Refresh signed APK packages, not a stale package-install RUN.
+          # Refresh signed APK packages on every validation. No other build
+          # consumes these layers, so there is no GHA cache to export.
           no-cache: true
-          cache-from: type=gha,scope=toolbox-multiarch
-          cache-to: type=gha,scope=toolbox-multiarch,mode=max
       - id: archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -87,6 +89,8 @@ jobs:
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version-file: go.mod
+          # The native workers compile Syft and Grype at the versions pinned here.
+          cache-dependency-path: scripts/scan-image.sh
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.12.10"
