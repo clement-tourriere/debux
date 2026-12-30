@@ -105,16 +105,17 @@ run = "hk run pre-commit"
 description = "Run the same lightweight checks expected before release"
 # Run directly in mise's environment; a login shell can reset PATH to macOS's
 # system Python/Go instead of the selected tools.
+# Surface release regressions and docs drift before the full Go checks.
 run = [
-  "go mod tidy -diff",
-  "go test -race ./...",
-  "golangci-lint run",
-  "scripts/govulncheck.sh ./...",
-  "go run ./cmd/debux-docs --check",
   "uv run --script scripts/test_release.py",
+  "go mod tidy -diff",
+  "go run ./cmd/debux-docs --check",
   "uv run --script scripts/test_image_security.py",
   "shellcheck install.sh scripts/*.sh internal/entrypoint/*.sh images/debug/dctl images/debug/environment.sh images/debug/tool-launcher",
   "zsh -n internal/entrypoint/zshrc",
+  "go test -race ./...",
+  "golangci-lint run",
+  "scripts/govulncheck.sh ./...",
 ]
 
 [tasks.check]
@@ -135,7 +136,7 @@ if [ -n "$current_version" ] && [ "$current_version" != "0.0.0" ] && ! git rev-p
 fi
 
 latest_tag="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)"
-if [ -n "$latest_tag" ] && [ -z "$(git log --format=%H "${latest_tag}..HEAD")" ]; then
+if [ -n "$latest_tag" ] && [ -z "$(git log -1 --format=%H "${latest_tag}..HEAD")" ]; then
   echo "No release bump needed: no commits since $latest_tag."
   exit 0
 fi
