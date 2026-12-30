@@ -1,10 +1,9 @@
 # Current glibc-based Wolfi packages, not a source-built package-manager closure.
 # Pin the multi-architecture base and mise artifacts; refresh packages on rebuild.
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:150a90c21d962ea400988490b629e245658391b63a1f625e847f5dea50dd3094
-ARG TARGETARCH
-ARG MISE_VERSION=2026.9.3
 
-RUN apk upgrade --no-cache && apk add --no-cache \
+# Share one fresh signed index between upgrade and add, then discard it.
+RUN apk upgrade --update-cache && apk add \
       bash coreutils util-linux iputils ncurses ca-certificates \
       sed libarchive-tools gzip xz bzip2 unzip zsh curl wget htop strace ltrace \
       gdb tmux ggshield vim jq less net-tools iproute2 procps findutils grep gawk \
@@ -12,14 +11,18 @@ RUN apk upgrade --no-cache && apk add --no-cache \
       build-base cmake ninja autoconf automake libtool bison flex linux-headers \
       openssl-dev zlib-dev readline-dev libffi-dev icu-dev util-linux-dev \
       bzip2-dev xz-dev sqlite-dev ncurses-dev \
+    && rm -f /var/cache/apk/APKINDEX.*.tar.gz \
     && mkdir -p /usr/share/debux \
     && apk info -v | sort > /usr/share/debux/base-packages.txt \
     # gdb-multiarch bundles ~150 MB of static development archives; no runtime
     # tool uses them. Remove in this layer so they don't inflate image downloads.
     && rm -f /usr/lib/libbfd.a /usr/lib/libopcodes.a /usr/lib/libctf.a /usr/lib/libctf-nobfd.a \
-    # Keep static linking/LTO support, but not ~150 MB of dependency DWARF data.
-    && strip --strip-debug /usr/lib/libstdc++.a /usr/lib/libc.a /usr/lib/libcrypto.a \
-      /usr/lib/libasan.a /usr/lib/libtsan.a /usr/lib/libubsan.a /usr/lib/liblsan.a \
+    # Remove debug information from selected static libraries, keeping link symbols and LTO data.
+    && strip --strip-debug /usr/lib/libc.a /usr/lib/libcrypto.a /usr/lib/libssl.a \
+      /usr/lib/libstdc++.a /usr/lib/libstdc++exp.a /usr/lib/libstdc++fs.a /usr/lib/libsupc++.a \
+      /usr/lib/libasan.a /usr/lib/libhwasan.a /usr/lib/libtsan.a /usr/lib/libubsan.a /usr/lib/liblsan.a \
+      /usr/lib/libgomp.a /usr/lib/libitm.a \
+      /usr/lib/libblkid.a /usr/lib/libfdisk.a /usr/lib/libmount.a /usr/lib/libsmartcols.a \
     # Debug tools do not need setuid/setgid authentication helpers.
     && find /usr -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod a-s {} +
 
@@ -27,6 +30,8 @@ RUN apk upgrade --no-cache && apk add --no-cache \
 # installing system packages/elevating privileges at runtime. Installed tools
 # and their metadata stay in the writable volume, not in this image.
 # Verify official prebuilt mise binaries; no Nix closure/source overlay is needed.
+ARG TARGETARCH
+ARG MISE_VERSION=2026.9.3
 RUN set -eu; \
     case "$TARGETARCH" in \
       arm64) arch=arm64; hash=d8fa3d3fa2a21979c54c548967325a9db72f2a157996e8c536f62947b25592b7;; \
@@ -75,17 +80,16 @@ LABEL org.opencontainers.image.source="https://github.com/clement-tourriere/debu
 ENV PATH="/var/lib/debux/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     HOME=/root TERM=xterm-256color LANG=C.UTF-8
 
-COPY images/debug/environment.sh /etc/debux/environment.sh
-COPY images/debug/dctl /usr/local/bin/dctl
-COPY images/debug/tool-launcher /usr/local/libexec/debux-tool
-COPY internal/entrypoint/zshrc /root/.zshrc
-COPY internal/entrypoint/zshrc /etc/debux/zshrc
-COPY internal/entrypoint/script.sh /tmp/debux-entrypoint-template.sh
-RUN set -eu; \
+# Install the local files together and render the template directly from the build context.
+RUN --mount=type=bind,target=/src set -eu; \
+    install -Dm0644 /src/images/debug/environment.sh /etc/debux/environment.sh; \
+    install -Dm0755 /src/images/debug/dctl /usr/local/bin/dctl; \
+    install -Dm0755 /src/images/debug/tool-launcher /usr/local/libexec/debux-tool; \
+    install -m0644 /src/internal/entrypoint/zshrc /root/.zshrc; \
+    install -m0644 /src/internal/entrypoint/zshrc /etc/debux/zshrc; \
     awk '{if ($0 == "__DEBUX_ZSHRC__") {while ((getline line < "/etc/debux/zshrc") > 0) print line} else print}' \
-      /tmp/debux-entrypoint-template.sh > /entrypoint.sh; \
-    rm /tmp/debux-entrypoint-template.sh; \
-    chmod 0755 /entrypoint.sh /usr/local/bin/dctl /usr/local/libexec/debux-tool; \
+      /src/internal/entrypoint/script.sh > /entrypoint.sh; \
+    chmod 0755 /entrypoint.sh; \
     ln -sf /bin/bash /bin/sh; \
     mkdir -p /etc/profile.d /etc/debux/mise; \
     printf '%s\n' '. /etc/debux/environment.sh' > /etc/profile.d/debux.sh; \
