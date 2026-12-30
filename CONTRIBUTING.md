@@ -36,6 +36,28 @@ mise run e2e:docker     # Docker smoke tests
 mise run e2e:kubernetes # Kubernetes smoke tests against the current kube-context
 ```
 
+## CLI startup and pod discovery benchmarks
+
+Build once, then run the benchmarks from the repository root.
+
+```bash
+go build -o bin/debux ./cmd/debux
+DEBUX_BENCH_BINARY="$PWD/bin/debux" GOMAXPROCS=2 \
+  go test ./internal/cli -run '^$' -bench '^(BenchmarkCLI|BenchmarkPodDiscovery)$' -benchtime=5x -count=6
+```
+
+`BenchmarkCLI` starts a fresh process with piped output and an isolated home.
+It measures `--version`, `--help` and an unsuccessful pod lookup, including the
+exact-name GET and substring search. A terminal may add color detection time.
+`BenchmarkPodDiscovery` measures just discovery, including client setup and
+allocations on both sides of the loopback HTTP connection.
+
+The fixture serves 25 or 5,000 running pods, honors pagination and adds no
+artificial latency. The picker stops at 500 results and a miss scans 2,500
+pods. Compare `lists/op` alongside elapsed time. It counts only pod list
+requests. No Docker daemon or cluster is needed. When comparing revisions,
+rebuild both the CLI and the Go benchmarks with the same toolchain and fixtures.
+
 ## Regression and documentation checks
 
 ```bash

@@ -203,7 +203,7 @@ func writeCompletionKubeconfigWithAPIServer(t *testing.T) (string, *completionAP
 	return writeCompletionKubeconfigWithServer(t, server.URL), counts
 }
 
-func writeCompletionKubeconfigWithServer(t *testing.T, server string) string {
+func writeCompletionKubeconfigWithServer(t testing.TB, server string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config")
 	content := fmt.Sprintf(`apiVersion: v1

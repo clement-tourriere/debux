@@ -240,10 +240,10 @@ func KubernetesBrowsePods(ctx context.Context, kubeconfig, kubeContext, namespac
 	namespace = resolveTargetNamespace(namespace, kubeconfig, kubeContext)
 	query = strings.ToLower(strings.TrimSpace(query))
 
-	listLimit := int64(200)
-	if maxResults > 0 && maxResults < int(listLimit) {
-		listLimit = int64(maxResults)
-	}
+	// A sparse picker search scans up to 2,500 pods. Fetching 500 metadata
+	// records at a time takes five requests instead of 13, staying within
+	// client-go's default burst of 10. Keep smaller completion pages small.
+	listLimit := int64(min(maxResults, kubernetesPodListResultLimit))
 
 	var result []PodInfo
 	scanned := 0
