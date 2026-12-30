@@ -179,6 +179,11 @@ esac
 
 
 class PublishImageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Reuse uv's script environment without sharing HOME or validation artifacts.
+        cls.uv_cache = cls.enterClassContext(tempfile.TemporaryDirectory())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -190,7 +195,7 @@ class PublishImageTest(unittest.TestCase):
         self.env = {
             "PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
             "HOME": str(self.root), "IMAGE_TAGS": "ghcr.io/clement-tourriere/debux:0.9.0",
-            "UV_PYTHON": sys.executable,
+            "UV_PYTHON": sys.executable, "UV_CACHE_DIR": self.uv_cache,
         }
         self.write_reports()
         self.executable("bin/skopeo", '''#!/bin/sh
