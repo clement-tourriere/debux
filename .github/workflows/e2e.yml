@@ -32,6 +32,8 @@ jobs:
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version-file: go.mod
+          # Both E2E jobs share the static CLI cache with CI's build job.
+          cache-dependency-path: go.sum
       - run: CGO_ENABLED=0 go build -o bin/debux ./cmd/debux
       - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
         if: inputs.debux_image == ''
@@ -43,6 +45,7 @@ jobs:
           load: true
           tags: debux:e2e
           cache-from: type=gha
+          # Both jobs build the same toolbox. Export the shared cache once.
           cache-to: type=gha,mode=max
       - run: scripts/e2e-docker.sh
         env:
@@ -59,6 +62,7 @@ jobs:
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: go.sum
       - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
         with:
           cluster_name: debux-e2e
@@ -73,7 +77,6 @@ jobs:
           load: true
           tags: debux:e2e
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - run: kind load docker-image debux:e2e --name debux-e2e
         if: inputs.debux_image == ''
       - run: scripts/e2e-kubernetes.sh
