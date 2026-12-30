@@ -76,6 +76,40 @@ func TestShellIsolatesTargetEnvironmentAndExecutesSafeWrappers(t *testing.T) {
 	}
 }
 
+func TestShellFallbackFindsLastTargetPathEntry(t *testing.T) {
+	dir, bin, rc := shellFixture(t)
+	last := filepath.Join(dir, "target", "opt", "bin")
+	if err := os.MkdirAll(last, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(last, "debux-late-tool"), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Some processes overwrite the start of environ with their process title.
+	environ := "nginx: worker process\x00PATH=/bin:/opt/bin\x00VALUE=a=b\x00TERM=dumb\x00"
+	if err := os.WriteFile(filepath.Join(dir, "environ"), []byte(environ), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mock := `#!/bin/sh
+printf '%s\n' "$VALUE" "$TERM" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "chroot"), []byte(mock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Make the target visible only after startup so no generated wrapper
+	// can hide a broken command_not_found_handler.
+	got := runShell(t, dir, rc, `
+		export PATH="$HOME/bin:/usr/bin:/bin"
+		export DEBUX_TARGET_ROOT="$HOME/target" DEBUX_TARGET_ENVIRON="$HOME/environ"
+		debux-late-tool "two words"
+	`, "PATH=/usr/bin:/bin", "TERM=xterm-256color")
+	want := "a=b\nxterm-256color\n--skip-chdir\n" + filepath.Join(dir, "target") + "\n/opt/bin/debux-late-tool\ntwo words\n"
+	if got != want {
+		t.Fatalf("fallback chroot environment and arguments = %q, want %q", got, want)
+	}
+}
+
 func TestShellWrapperDiscoveryHandlesSidecarPathEntries(t *testing.T) {
 	for _, kind := range []string{"empty", "directory", "dangling-symlink", "regular", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
